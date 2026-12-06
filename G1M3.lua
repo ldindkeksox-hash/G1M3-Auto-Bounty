@@ -291,7 +291,7 @@ end
 local Window = {}
 function Window:Tab(config)
     AdapterTabIndex = AdapterTabIndex + 1
-    local tabName = AdapterTabOrder[AdapterTabIndex] or ("Tab" .. tostring(AdapterTabIndex))
+    local tabName = config and config.Name or AdapterTabOrder[AdapterTabIndex] or ("Tab" .. tostring(AdapterTabIndex))
     return NewVirtualTab(tabName, AdapterTabIndex)
 end
 function Window:SelectTab() end
@@ -303,13 +303,13 @@ end
 function WindUI:Notify() end
 
 local Tabs = {
-    Discord = Window:Tab({ Title = "Discord" }),
-    Bounty = Window:Tab({ Title = T("自动赏金") }),
-    Skills = Window:Tab({ Title = T("技能配置") }),
-    Attacks = Window:Tab({ Title = T("战斗设置") }),
-    ESP = Window:Tab({ Title = "ESP" }),
-    Server = Window:Tab({ Title = T("服务器") }),
-    Settings = Window:Tab({ Title = T("设置") })
+    Discord = Window:Tab({ Name = "Discord", Title = "Discord" }),
+    Bounty = Window:Tab({ Name = "Bounty", Title = T("自动赏金") }),
+    Skills = Window:Tab({ Name = "Skills", Title = T("技能配置") }),
+    Attacks = Window:Tab({ Name = "Attacks", Title = T("战斗设置") }),
+    ESP = Window:Tab({ Name = "ESP", Title = "ESP" }),
+    Server = Window:Tab({ Name = "Server", Title = T("服务器") }),
+    Settings = Window:Tab({ Name = "Settings", Title = T("设置") })
 }
 
 local AutoSaveStatus = { Tabs = 0, Wrapped = 0, Buttons = 0, Failed = {} }
@@ -4783,9 +4783,9 @@ local function BuildNidalMenu()
         return button
     end
 
-    local MainStartButton = MakeButton("MainStart", "▶  START", 0, 145, Color3.fromRGB(48, 37, 83))
-    local MainHopButton = MakeButton("MainHop", "⚒  HOP SERVER", 154, 145, Color3.fromRGB(39, 47, 58))
-    local MainOptionsButton = MakeButton("MainOptions", "⚙  OPTIONS", 308, 145, Color3.fromRGB(39, 47, 58))
+    local MainStartButton = MakeButton("MainStart", "▶  START", 0, 96, Color3.fromRGB(48, 37, 83))
+    local MainHopButton = MakeButton("MainHop", "⚒  HOP SERVER", 302, 112, Color3.fromRGB(39, 47, 58))
+    local MainOptionsButton = MakeButton("MainOptions", "⚙  OPTIONS", 422, 111, Color3.fromRGB(39, 47, 58))
 
     local OptionsPanel = New("Frame", Screen, {
         Name = "OptionsPanel",
@@ -4879,7 +4879,9 @@ local function BuildNidalMenu()
     end)
 
     local RowOrder = 0
+    local OptionRefreshers = {}
     local function ClearOptionRows()
+        OptionRefreshers = {}
         for _, child in ipairs(OptionScroll:GetChildren()) do
             if child ~= OptionList and not child:IsA("UIPadding") then
                 child:Destroy()
@@ -4970,6 +4972,7 @@ local function BuildNidalMenu()
             Refresh()
         end)
         Refresh()
+        table.insert(OptionRefreshers, Refresh)
         return Refresh
     end
 
@@ -5012,6 +5015,7 @@ local function BuildNidalMenu()
         minus.Activated:Connect(function() Change(-step) end)
         plus.Activated:Connect(function() Change(step) end)
         Refresh()
+        table.insert(OptionRefreshers, Refresh)
         return Refresh
     end
 
@@ -5035,6 +5039,7 @@ local function BuildNidalMenu()
             Refresh()
         end)
         Refresh()
+        table.insert(OptionRefreshers, Refresh)
         return Refresh
     end
 
@@ -5102,6 +5107,7 @@ local function BuildNidalMenu()
             end)
         end
         RefreshKeys()
+        table.insert(OptionRefreshers, RefreshKeys)
 
         AddToggle(title .. " · V4 only", prefix .. "V4Only")
         for _, skillKey in ipairs(keys) do
@@ -5272,6 +5278,12 @@ local function BuildNidalMenu()
     end
 
     local function UpdateDashboard()
+        if OptionsPanel.Visible then
+            for _, refresh in ipairs(OptionRefreshers) do
+                pcall(refresh)
+            end
+        end
+
         local ownBounty = ReadPlayerBounty(LocalPlayer)
         local earned = 0
         local runTime = 0
