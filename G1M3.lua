@@ -200,41 +200,107 @@ local InjectedConfig = (function()
     if type(cfg) ~= "table" then return nil end
     return cfg
 end)()
--- Use the same UI dependency as the supplied production backend.
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/realkismile/RJRHub/refs/heads/main/UI"))()
-if type(WindUI) ~= "table" or type(WindUI.CreateWindow) ~= "function" then
-    if getgenv then
-        getgenv().AutoBountyMainLoaded = nil
-        getgenv().AutoBountyMainReady = nil
+-- Nidal visual adapter: keep every original G1M3 control and callback,
+-- but do not create the original WindUI window.
+local UI = {}
+local ActionsByTab = {}
+local AdapterTabOrder = { "Discord", "Bounty", "Skills", "Attacks", "ESP", "Server", "Settings" }
+local AdapterTabIndex = 0
+
+local function NewVirtualWidget(config, kind, tabName)
+    config = type(config) == "table" and config or {}
+    local value = config.Value
+    if type(value) == "table" and value.Default ~= nil and value.Min ~= nil then
+        value = value.Default
     end
-    warn("[Auto Bounty] Backend WindUI returned no CreateWindow API: https://raw.githubusercontent.com/realkismile/RJRHub/refs/heads/main/UI")
-    return
+
+    local widget = {
+        Value = value,
+        Config = config,
+        Kind = kind,
+        TabName = tabName,
+        Callback = config.Callback,
+    }
+
+    function widget:Set(nextValue)
+        self.Value = nextValue
+        return true
+    end
+
+    function widget:Select(nextValue)
+        self.Value = nextValue
+        return true
+    end
+
+    function widget:Invoke(nextValue)
+        if self.Kind == "Button" then
+            if type(self.Callback) == "function" then
+                return self.Callback()
+            end
+            return true
+        end
+
+        self.Value = nextValue
+        if type(self.Callback) == "function" then
+            return self.Callback(nextValue)
+        end
+        return true
+    end
+
+    if kind == "Button" then
+        ActionsByTab[tabName] = ActionsByTab[tabName] or {}
+        table.insert(ActionsByTab[tabName], widget)
+    end
+    return widget
 end
 
-local Window = WindUI:CreateWindow({
-    Title = "Auto Bounty",
-    Author = T(".gg/rjrhub"),
-    Folder = "AutoBountyMain",
-    Size = UDim2.fromOffset(640, 520),
-    Theme = "Dark",
-    Font = "ComicNeueAngular",
-    HideSearchBar = true,
-    OpenButton = {
-        Title = "RJR Hub",
-        CornerRadius = UDim.new(1, 0),
-        StrokeThickness = 3,
-        Enabled = true,
-        OnlyMobile = false,
-        Draggable = true,
-        OnlyIcon = false,
-        Color = ColorSequence.new(
-            Color3.fromHex("#FF4444"),
-            Color3.fromHex("#FF8800")
-        )
-    }
-})
+local function NewVirtualTab(name, index)
+    local tab = { Name = name, Index = index }
 
-local UI = {}
+    function tab:Section(config)
+        return { Config = config or {}, TabName = name }
+    end
+
+    function tab:Toggle(config)
+        return NewVirtualWidget(config, "Toggle", name)
+    end
+
+    function tab:Slider(config)
+        return NewVirtualWidget(config, "Slider", name)
+    end
+
+    function tab:Dropdown(config)
+        return NewVirtualWidget(config, "Dropdown", name)
+    end
+
+    function tab:Button(config)
+        return NewVirtualWidget(config, "Button", name)
+    end
+
+    function tab:Paragraph(config)
+        config = type(config) == "table" and config or {}
+        for _, buttonConfig in ipairs(config.Buttons or {}) do
+            NewVirtualWidget(buttonConfig, "Button", name)
+        end
+        return { Config = config, UIElements = { Thumbnail = nil } }
+    end
+
+    return tab
+end
+
+local Window = {}
+function Window:Tab(config)
+    AdapterTabIndex = AdapterTabIndex + 1
+    local tabName = AdapterTabOrder[AdapterTabIndex] or ("Tab" .. tostring(AdapterTabIndex))
+    return NewVirtualTab(tabName, AdapterTabIndex)
+end
+function Window:SelectTab() end
+
+local WindUI = {}
+function WindUI:CreateWindow()
+    return Window
+end
+function WindUI:Notify() end
 
 local Tabs = {
     Discord = Window:Tab({ Title = "Discord" }),
@@ -4368,30 +4434,7 @@ local DiscordCard = Tabs.Discord:Paragraph({
         end
     }}
 })
--- 横幅动画: 深色流体 + RJR 字样, 与 main.lua 共用 RJRBanner (只下载一次)
-do
-    local thumb = DiscordCard and DiscordCard.UIElements.Thumbnail
-    if thumb then
-        thumb.BackgroundColor3 = Color3.fromRGB(8, 9, 12)
-        thumb.BackgroundTransparency = 0
-    end
-    local function MountBanner()
-        if thumb and thumb.Parent and RJRBanner then pcall(RJRBanner.Mount, thumb) end
-    end
-    if RJRBanner then
-        MountBanner()
-    else
-        task.spawn(function()
-            local ok, mod = pcall(function()
-                return loadstring(game:HttpGet("https://raw.githubusercontent.com/realkismile/RJRHub/refs/heads/main/icon"))()
-            end)
-            if ok and type(mod) == "table" and type(mod.Mount) == "function" then
-                RJRBanner = mod
-                MountBanner()
-            end
-        end)
-    end
-end
+-- G1M3 uses the Nidal-native menu; no separate RJR banner dependency is loaded.
 
 Tabs.Settings:Button({
     Title = T("导出配置到剪切板"),
@@ -4434,6 +4477,912 @@ task.spawn(function()
 end)
 
 Window:SelectTab(Tabs.Bounty.Index)
+
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- G1M3 Bounty · Nidal Hub visual skin
+-- Only the menu layer is custom. All controls invoke the original G1M3
+-- WindUI callbacks through the virtual controls created above.
+-- ═══════════════════════════════════════════════════════════════════════
+do
+local function BuildNidalMenu()
+    local TweenService = game:GetService("TweenService")
+    local UserInputService = game:GetService("UserInputService")
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local GuiParent = PlayerGui
+    pcall(function()
+        if type(gethui) == "function" then
+            local parent = gethui()
+            if parent then GuiParent = parent end
+        end
+    end)
+
+    local oldGui = GuiParent:FindFirstChild("G1M3BountyNidalGui")
+    if oldGui then oldGui:Destroy() end
+
+    local function New(className, parent, properties)
+        local object = Instance.new(className)
+        for key, value in pairs(properties or {}) do
+            object[key] = value
+        end
+        object.Parent = parent
+        return object
+    end
+
+    local function Corner(parent, radius)
+        return New("UICorner", parent, { CornerRadius = UDim.new(0, radius or 8) })
+    end
+
+    local function Stroke(parent, color, transparency, thickness)
+        return New("UIStroke", parent, {
+            Color = color or Color3.fromRGB(103, 119, 164),
+            Transparency = transparency or 0.45,
+            Thickness = thickness or 1,
+        })
+    end
+
+    local function Label(parent, text, position, size, font, textSize, color, xAlign, zIndex)
+        return New("TextLabel", parent, {
+            BackgroundTransparency = 1,
+            Position = position,
+            Size = size,
+            Font = font or Enum.Font.Gotham,
+            Text = text,
+            TextColor3 = color or Color3.fromRGB(180, 192, 214),
+            TextSize = textSize or 10,
+            TextXAlignment = xAlign or Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = zIndex or 1,
+        })
+    end
+
+    local Screen = New("ScreenGui", GuiParent, {
+        Name = "G1M3BountyNidalGui",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 10020,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    })
+
+    local Panel = New("Frame", Screen, {
+        Name = "Panel",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(553, 280),
+        BackgroundColor3 = Color3.fromRGB(18, 23, 31),
+        BorderSizePixel = 0,
+    })
+    Corner(Panel, 14)
+    local PanelStroke = Stroke(Panel, Color3.fromRGB(73, 84, 99), 0.25, 1)
+    local PanelStrokeGradient = New("UIGradient", PanelStroke, {
+        Rotation = 0,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(151, 105, 255)),
+            ColorSequenceKeypoint.new(0.52, Color3.fromRGB(30, 211, 235)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(151, 105, 255)),
+        }),
+    })
+    New("UIGradient", Panel, {
+        Rotation = 25,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 37, 48)),
+            ColorSequenceKeypoint.new(0.52, Color3.fromRGB(20, 28, 38)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(17, 23, 31)),
+        }),
+    })
+    local PanelScale = New("UIScale", Panel, { Scale = 0.92 })
+    TweenService:Create(
+        PanelStrokeGradient,
+        TweenInfo.new(11, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1),
+        { Rotation = 360 }
+    ):Play()
+
+    local Top = New("Frame", Panel, {
+        Name = "Top",
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(14, 7),
+        Size = UDim2.new(1, -28, 0, 27),
+    })
+    for index, dotColor in ipairs({
+        Color3.fromRGB(255, 95, 86),
+        Color3.fromRGB(255, 190, 64),
+        Color3.fromRGB(48, 209, 88),
+    }) do
+        local dot = New("Frame", Top, {
+            Position = UDim2.fromOffset((index - 1) * 13, 8),
+            Size = UDim2.fromOffset(8, 8),
+            BackgroundColor3 = dotColor,
+            BorderSizePixel = 0,
+        })
+        Corner(dot, 4)
+    end
+
+    Label(Top, "G1M3 Bounty", UDim2.fromOffset(43, 0), UDim2.fromOffset(132, 25),
+        Enum.Font.GothamBold, 13, Color3.fromRGB(240, 244, 255))
+    Label(Top, "AUTO BOUNTY", UDim2.fromOffset(194, 4), UDim2.fromOffset(88, 18),
+        Enum.Font.Gotham, 10, Color3.fromRGB(130, 148, 180))
+
+    local OptionsButton = New("TextButton", Top, {
+        Name = "Options",
+        Position = UDim2.fromOffset(305, 1),
+        Size = UDim2.fromOffset(108, 22),
+        BackgroundColor3 = Color3.fromRGB(35, 42, 54),
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Font = Enum.Font.GothamBold,
+        Text = "⚙ OPTIONS",
+        TextColor3 = Color3.fromRGB(198, 208, 222),
+        TextSize = 9,
+    })
+    Corner(OptionsButton, 11)
+    Stroke(OptionsButton, Color3.fromRGB(91, 107, 126), 0.55)
+
+    local StatusPill = New("TextButton", Top, {
+        Name = "Status",
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 0, 0, 0),
+        Size = UDim2.fromOffset(96, 22),
+        BackgroundColor3 = Color3.fromRGB(35, 31, 60),
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Font = Enum.Font.GothamBold,
+        Text = "●  IDLE",
+        TextColor3 = Color3.fromRGB(199, 183, 255),
+        TextSize = 10,
+    })
+    Corner(StatusPill, 11)
+    local StatusStroke = Stroke(StatusPill, Color3.fromRGB(151, 105, 255), 0.54, 1)
+    New("UIGradient", StatusStroke, {
+        Color = ColorSequence.new(Color3.fromRGB(151, 105, 255), Color3.fromRGB(30, 211, 235)),
+    })
+
+    local function MakeCard(name, position, size)
+        local card = New("Frame", Panel, {
+            Name = name,
+            Position = position,
+            Size = size,
+            BackgroundColor3 = Color3.fromRGB(31, 39, 49),
+            BackgroundTransparency = 0.02,
+            BorderSizePixel = 0,
+        })
+        Corner(card, 10)
+        New("UIGradient", card, {
+            Rotation = 28,
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(39, 48, 59)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(29, 37, 47)),
+            }),
+        })
+        local cardStroke = Stroke(card, Color3.fromRGB(103, 119, 164), 0.67, 1)
+        New("UIGradient", cardStroke, {
+            Rotation = 0,
+            Color = ColorSequence.new(
+                Color3.fromRGB(151, 105, 255),
+                Color3.fromRGB(30, 211, 235)
+            ),
+        })
+        return card
+    end
+
+    local SessionCard = MakeCard("Session", UDim2.fromOffset(10, 40), UDim2.fromOffset(263, 194))
+    local TargetCard = MakeCard("Target", UDim2.fromOffset(283, 40), UDim2.fromOffset(260, 194))
+
+    Label(SessionCard, "SESSION", UDim2.fromOffset(12, 8), UDim2.fromOffset(100, 14),
+        Enum.Font.GothamBold, 9, Color3.fromRGB(120, 139, 171))
+    local EarnedValue = Label(SessionCard, "+0", UDim2.fromOffset(12, 30), UDim2.fromOffset(190, 30),
+        Enum.Font.GothamBold, 24, Color3.fromRGB(244, 248, 255))
+    Label(SessionCard, "Bounty earned", UDim2.fromOffset(12, 59), UDim2.fromOffset(180, 14),
+        Enum.Font.Gotham, 10, Color3.fromRGB(150, 162, 179))
+    Label(SessionCard, "Time elapsed", UDim2.fromOffset(12, 112), UDim2.fromOffset(120, 16),
+        Enum.Font.Gotham, 10, Color3.fromRGB(145, 158, 177))
+    local SessionTimeValue = Label(SessionCard, "00:00:00", UDim2.fromOffset(145, 112),
+        UDim2.fromOffset(106, 16), Enum.Font.GothamMedium, 10,
+        Color3.fromRGB(224, 230, 238), Enum.TextXAlignment.Right)
+    Label(SessionCard, "Your bounty", UDim2.fromOffset(12, 140), UDim2.fromOffset(120, 16),
+        Enum.Font.Gotham, 10, Color3.fromRGB(145, 158, 177))
+    local TotalValue = Label(SessionCard, "—", UDim2.fromOffset(130, 140), UDim2.fromOffset(121, 16),
+        Enum.Font.GothamMedium, 10, Color3.fromRGB(224, 230, 238), Enum.TextXAlignment.Right)
+    Label(SessionCard, "Team", UDim2.fromOffset(12, 166), UDim2.fromOffset(120, 16),
+        Enum.Font.Gotham, 10, Color3.fromRGB(145, 158, 177))
+    local TeamValue = Label(SessionCard, "Pirates", UDim2.fromOffset(130, 166), UDim2.fromOffset(121, 16),
+        Enum.Font.GothamMedium, 10, Color3.fromRGB(224, 230, 238), Enum.TextXAlignment.Right)
+
+    Label(TargetCard, "TARGET", UDim2.fromOffset(12, 8), UDim2.fromOffset(100, 14),
+        Enum.Font.GothamBold, 9, Color3.fromRGB(120, 139, 171))
+    local TargetName = Label(TargetCard, "Searching for a player…", UDim2.fromOffset(72, 31),
+        UDim2.fromOffset(172, 22), Enum.Font.GothamBold, 14, Color3.fromRGB(242, 246, 255))
+    local TargetLevel = Label(TargetCard, "Lv. —", UDim2.fromOffset(72, 54),
+        UDim2.fromOffset(172, 15), Enum.Font.Gotham, 9, Color3.fromRGB(133, 149, 177))
+
+    local AvatarRing = New("Frame", TargetCard, {
+        Name = "TargetAvatarRing",
+        Position = UDim2.fromOffset(14, 30),
+        Size = UDim2.fromOffset(48, 48),
+        BackgroundColor3 = Color3.fromRGB(17, 22, 43),
+        BorderSizePixel = 0,
+    })
+    Corner(AvatarRing, 24)
+    local AvatarRingStroke = Stroke(AvatarRing, Color3.fromRGB(151, 105, 255), 0.24, 1.5)
+    New("UIGradient", AvatarRingStroke, {
+        Color = ColorSequence.new(Color3.fromRGB(151, 105, 255), Color3.fromRGB(30, 211, 235)),
+    })
+    local TargetAvatar = New("ImageLabel", AvatarRing, {
+        Name = "Portrait",
+        Position = UDim2.fromOffset(4, 4),
+        Size = UDim2.fromOffset(40, 40),
+        BackgroundColor3 = Color3.fromRGB(30, 39, 57),
+        BorderSizePixel = 0,
+        Image = "rbxasset://textures/ui/GuiImagePlaceholder.png",
+        ScaleType = Enum.ScaleType.Crop,
+    })
+    Corner(TargetAvatar, 20)
+
+    local TargetLockLabel = Label(TargetCard, "TARGET LOCKED", UDim2.fromOffset(176, 12),
+        UDim2.fromOffset(70, 13), Enum.Font.GothamBold, 7,
+        Color3.fromRGB(91, 225, 209), Enum.TextXAlignment.Center)
+    TargetLockLabel.Visible = false
+
+    Label(TargetCard, "Distance", UDim2.fromOffset(12, 91), UDim2.fromOffset(100, 16),
+        Enum.Font.Gotham, 10, Color3.fromRGB(160, 172, 190))
+    local TargetDistanceValue = Label(TargetCard, "—", UDim2.fromOffset(145, 91),
+        UDim2.fromOffset(103, 16), Enum.Font.GothamMedium, 10,
+        Color3.fromRGB(229, 234, 241), Enum.TextXAlignment.Right)
+    Label(TargetCard, "Bounty", UDim2.fromOffset(12, 135), UDim2.fromOffset(100, 15),
+        Enum.Font.Gotham, 10, Color3.fromRGB(160, 172, 190))
+    local TargetBountyValue = Label(TargetCard, "—", UDim2.fromOffset(120, 135),
+        UDim2.fromOffset(128, 15), Enum.Font.Gotham, 10,
+        Color3.fromRGB(224, 230, 238), Enum.TextXAlignment.Right)
+    Label(TargetCard, "Health", UDim2.fromOffset(12, 158), UDim2.fromOffset(100, 15),
+        Enum.Font.Gotham, 10, Color3.fromRGB(160, 172, 190))
+    local TargetHealthValue = Label(TargetCard, "—", UDim2.fromOffset(120, 158),
+        UDim2.fromOffset(128, 15), Enum.Font.Gotham, 10,
+        Color3.fromRGB(224, 230, 238), Enum.TextXAlignment.Right)
+    local HealthBack = New("Frame", TargetCard, {
+        Position = UDim2.fromOffset(12, 116),
+        Size = UDim2.fromOffset(236, 4),
+        BackgroundColor3 = Color3.fromRGB(34, 39, 61),
+        BorderSizePixel = 0,
+    })
+    Corner(HealthBack, 3)
+    local HealthFill = New("Frame", HealthBack, {
+        Size = UDim2.fromScale(0, 1),
+        BackgroundColor3 = Color3.fromRGB(30, 211, 235),
+        BorderSizePixel = 0,
+    })
+    Corner(HealthFill, 3)
+    local TargetCardGlow = Stroke(TargetCard, Color3.fromRGB(151, 105, 255), 0.68, 1.1)
+    New("UIGradient", TargetCardGlow, {
+        Color = ColorSequence.new(Color3.fromRGB(151, 105, 255), Color3.fromRGB(30, 211, 235)),
+    })
+
+    local ButtonRow = New("Frame", Panel, {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(10, 240),
+        Size = UDim2.new(1, -20, 0, 34),
+    })
+
+    local function MakeButton(name, text, x, width, color)
+        local button = New("TextButton", ButtonRow, {
+            Name = name,
+            Position = UDim2.fromOffset(x, 0),
+            Size = UDim2.fromOffset(width, 32),
+            BackgroundColor3 = color,
+            BackgroundTransparency = 0.12,
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Font = Enum.Font.GothamBold,
+            Text = text,
+            TextColor3 = Color3.fromRGB(244, 247, 255),
+            TextSize = 9,
+        })
+        Corner(button, 10)
+        local buttonStroke = Stroke(button, Color3.fromRGB(103, 119, 164), 0.42, 1)
+        New("UIGradient", buttonStroke, {
+            Color = ColorSequence.new(Color3.fromRGB(151, 105, 255), Color3.fromRGB(30, 211, 235)),
+        })
+        return button
+    end
+
+    local MainStartButton = MakeButton("MainStart", "▶  START", 0, 145, Color3.fromRGB(48, 37, 83))
+    local MainHopButton = MakeButton("MainHop", "⚒  HOP SERVER", 154, 145, Color3.fromRGB(39, 47, 58))
+    local MainOptionsButton = MakeButton("MainOptions", "⚙  OPTIONS", 308, 145, Color3.fromRGB(39, 47, 58))
+
+    local OptionsPanel = New("Frame", Screen, {
+        Name = "OptionsPanel",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(650, 520),
+        BackgroundColor3 = Color3.fromRGB(18, 23, 31),
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 30,
+    })
+    Corner(OptionsPanel, 14)
+    local OptionsStroke = Stroke(OptionsPanel, Color3.fromRGB(91, 107, 126), 0.18, 1.2)
+    New("UIGradient", OptionsStroke, {
+        Color = ColorSequence.new(Color3.fromRGB(151, 105, 255), Color3.fromRGB(30, 211, 235)),
+    })
+    New("UIGradient", OptionsPanel, {
+        Rotation = 25,
+        Color = ColorSequence.new(Color3.fromRGB(29, 37, 48), Color3.fromRGB(17, 23, 31)),
+    })
+
+    Label(OptionsPanel, "G1M3 Bounty  ·  Options", UDim2.fromOffset(16, 8),
+        UDim2.fromOffset(260, 28), Enum.Font.GothamBold, 14,
+        Color3.fromRGB(240, 244, 255), nil, 32)
+    Label(OptionsPanel, "PvP / Bounty configuration", UDim2.fromOffset(16, 32),
+        UDim2.fromOffset(250, 18), Enum.Font.Gotham, 9, Color3.fromRGB(130, 148, 180), nil, 32)
+
+    local function OptionButton(parent, name, text, position, size, background, zIndex)
+        local button = New("TextButton", parent, {
+            Name = name,
+            Position = position,
+            Size = size,
+            BackgroundColor3 = background or Color3.fromRGB(39, 47, 58),
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Font = Enum.Font.GothamBold,
+            Text = text,
+            TextColor3 = Color3.fromRGB(226, 233, 243),
+            TextSize = 10,
+            ZIndex = zIndex or 34,
+        })
+        Corner(button, 8)
+        Stroke(button, Color3.fromRGB(93, 110, 132), 0.55, 1)
+        return button
+    end
+
+    local StartOptionButton = OptionButton(OptionsPanel, "Start", "▶  START",
+        UDim2.fromOffset(402, 10), UDim2.fromOffset(88, 30), Color3.fromRGB(35, 91, 75), 33)
+    local PauseOptionButton = OptionButton(OptionsPanel, "Pause", "Ⅱ  PAUSE",
+        UDim2.fromOffset(496, 10), UDim2.fromOffset(88, 30), Color3.fromRGB(91, 61, 43), 33)
+    local CloseOptionsButton = OptionButton(OptionsPanel, "Close", "✕",
+        UDim2.fromOffset(600, 10), UDim2.fromOffset(34, 30), Color3.fromRGB(70, 43, 55), 33)
+
+    local CategoryNames = { "Discord", "Bounty", "Skills", "Attacks", "ESP", "Server", "Settings" }
+    local ActiveCategory = "Bounty"
+    local CategoryButtons = {}
+    for index, name in ipairs(CategoryNames) do
+        local x = 14 + (index - 1) * 89
+        local button = OptionButton(OptionsPanel, "Category_" .. name, name,
+            UDim2.fromOffset(x, 62), UDim2.fromOffset(82, 28),
+            Color3.fromRGB(35, 42, 54), 33)
+        button.TextSize = 8
+        CategoryButtons[name] = button
+    end
+
+    local OptionScroll = New("ScrollingFrame", OptionsPanel, {
+        Name = "OptionsScroll",
+        Position = UDim2.fromOffset(12, 100),
+        Size = UDim2.new(1, -24, 1, -114),
+        BackgroundColor3 = Color3.fromRGB(24, 31, 41),
+        BackgroundTransparency = 0.04,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 5,
+        ScrollBarImageColor3 = Color3.fromRGB(111, 130, 157),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        ZIndex = 31,
+    })
+    Corner(OptionScroll, 10)
+    local OptionList = New("UIListLayout", OptionScroll, {
+        Padding = UDim.new(0, 5),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    })
+    New("UIPadding", OptionScroll, {
+        PaddingTop = UDim.new(0, 8),
+        PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 8),
+    })
+    OptionList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        OptionScroll.CanvasSize = UDim2.new(0, 0, 0, OptionList.AbsoluteContentSize.Y + 18)
+    end)
+
+    local RowOrder = 0
+    local function ClearOptionRows()
+        for _, child in ipairs(OptionScroll:GetChildren()) do
+            if child ~= OptionList and not child:IsA("UIPadding") then
+                child:Destroy()
+            end
+        end
+        RowOrder = 0
+        OptionScroll.CanvasPosition = Vector2.zero
+    end
+
+    local function AddSection(title)
+        RowOrder = RowOrder + 1
+        local row = New("Frame", OptionScroll, {
+            Size = UDim2.new(1, -6, 0, 25),
+            BackgroundTransparency = 1,
+            LayoutOrder = RowOrder,
+            ZIndex = 32,
+        })
+        Label(row, string.upper(title), UDim2.fromOffset(8, 2),
+            UDim2.new(1, -16, 1, -2), Enum.Font.GothamBold, 10,
+            Color3.fromRGB(119, 190, 208), nil, 34)
+        return row
+    end
+
+    local function AddRow(title, height)
+        RowOrder = RowOrder + 1
+        local row = New("Frame", OptionScroll, {
+            Size = UDim2.new(1, -6, 0, height or 35),
+            BackgroundColor3 = Color3.fromRGB(34, 42, 53),
+            BackgroundTransparency = 0.08,
+            BorderSizePixel = 0,
+            LayoutOrder = RowOrder,
+            ZIndex = 32,
+        })
+        Corner(row, 7)
+        Label(row, title, UDim2.fromOffset(12, 0), UDim2.new(1, -245, 1, 0),
+            Enum.Font.Gotham, 11, Color3.fromRGB(220, 228, 239), nil, 34)
+        return row
+    end
+
+    local function ControlValue(id)
+        local widget = UI[id]
+        return widget and widget.Value
+    end
+
+    local function InvokeControl(id, value)
+        local widget = UI[id]
+        if not widget or type(widget.Invoke) ~= "function" then
+            warn("[G1M3 Bounty UI] Missing control: " .. tostring(id))
+            return false
+        end
+        local ok, err = pcall(widget.Invoke, widget, value)
+        if not ok then
+            warn("[G1M3 Bounty UI] " .. tostring(err))
+            return false
+        end
+        return true
+    end
+
+    local function InvokeAction(tabName, index)
+        local list = ActionsByTab[tabName]
+        local widget = list and list[index]
+        if not widget or type(widget.Invoke) ~= "function" then
+            warn("[G1M3 Bounty UI] Missing action: " .. tostring(tabName) .. " #" .. tostring(index))
+            return false
+        end
+        local ok, err = pcall(widget.Invoke, widget)
+        if not ok then
+            warn("[G1M3 Bounty UI] " .. tostring(err))
+            return false
+        end
+        return true
+    end
+
+    local function AddToggle(title, id)
+        local row = AddRow(title)
+        local button = OptionButton(row, "Value", "", UDim2.new(1, -94, 0.5, -12),
+            UDim2.fromOffset(82, 24), Color3.fromRGB(50, 55, 66), 35)
+
+        local function Refresh()
+            local enabled = ControlValue(id) == true
+            button.Text = enabled and "ON" or "OFF"
+            button.BackgroundColor3 = enabled and Color3.fromRGB(24, 105, 90) or Color3.fromRGB(53, 58, 68)
+            button.TextColor3 = enabled and Color3.fromRGB(220, 255, 242) or Color3.fromRGB(180, 190, 203)
+        end
+
+        button.Activated:Connect(function()
+            InvokeControl(id, ControlValue(id) ~= true)
+            Refresh()
+        end)
+        Refresh()
+        return Refresh
+    end
+
+    local function AddStepper(title, id, suffix)
+        local widget = UI[id]
+        if not widget then return end
+        local cfg = widget.Config or {}
+        local range = type(cfg.Value) == "table" and cfg.Value or {}
+        local minimum = tonumber(range.Min) or 0
+        local maximum = tonumber(range.Max) or 100
+        local step = tonumber(cfg.Step) or 1
+        local row = AddRow(title)
+        local minus = OptionButton(row, "Minus", "−", UDim2.new(1, -184, 0.5, -12),
+            UDim2.fromOffset(32, 24), Color3.fromRGB(47, 56, 68), 35)
+        local valueLabel = New("TextLabel", row, {
+            Position = UDim2.new(1, -146, 0, 0),
+            Size = UDim2.fromOffset(78, 35),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextColor3 = Color3.fromRGB(225, 233, 244),
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            ZIndex = 35,
+        })
+        local plus = OptionButton(row, "Plus", "+", UDim2.new(1, -58, 0.5, -12),
+            UDim2.fromOffset(32, 24), Color3.fromRGB(47, 56, 68), 35)
+
+        local function Refresh()
+            local value = tonumber(ControlValue(id)) or minimum
+            valueLabel.Text = tostring(value) .. (suffix or "")
+        end
+
+        local function Change(delta)
+            local current = tonumber(ControlValue(id)) or minimum
+            local value = math.clamp(math.floor((current + delta) / step + 0.5) * step, minimum, maximum)
+            InvokeControl(id, value)
+            Refresh()
+        end
+
+        minus.Activated:Connect(function() Change(-step) end)
+        plus.Activated:Connect(function() Change(step) end)
+        Refresh()
+        return Refresh
+    end
+
+    local function AddCycle(title, id)
+        local widget = UI[id]
+        if not widget then return end
+        local values = type(widget.Config.Values) == "table" and widget.Config.Values or {}
+        local row = AddRow(title)
+        local button = OptionButton(row, "Select", "", UDim2.new(1, -206, 0.5, -12),
+            UDim2.fromOffset(194, 24), Color3.fromRGB(48, 58, 73), 35)
+
+        local function Refresh()
+            button.Text = tostring(ControlValue(id))
+        end
+
+        button.Activated:Connect(function()
+            if #values == 0 then return end
+            local current = table.find(values, ControlValue(id)) or 0
+            local nextIndex = current % #values + 1
+            InvokeControl(id, values[nextIndex])
+            Refresh()
+        end)
+        Refresh()
+        return Refresh
+    end
+
+    local function AddAction(title, buttonText, tabName, index)
+        local row = AddRow(title)
+        local button = OptionButton(row, "Action", buttonText, UDim2.new(1, -176, 0.5, -12),
+            UDim2.fromOffset(164, 24), Color3.fromRGB(52, 72, 91), 35)
+        button.Activated:Connect(function()
+            InvokeAction(tabName, index)
+        end)
+    end
+
+    local function ReadMulti(value)
+        local result = {}
+        if type(value) ~= "table" then return result end
+        if #value > 0 then
+            for _, key in ipairs(value) do
+                if type(key) == "string" then table.insert(result, key) end
+            end
+        else
+            for key, enabled in pairs(value) do
+                if enabled == true and type(key) == "string" then
+                    table.insert(result, key)
+                end
+            end
+        end
+        table.sort(result)
+        return result
+    end
+
+    local function AddSkillSettings(title, prefix, keys)
+        local skillId = prefix .. "Skills"
+        AddSection(title .. " skills")
+
+        local row = AddRow("Enabled skill keys", 40)
+        local titleLabel = row:FindFirstChildWhichIsA("TextLabel")
+        if titleLabel then titleLabel.Size = UDim2.fromOffset(150, 40) end
+
+        local buttons = {}
+        local function RefreshKeys()
+            local selected = ReadMulti(ControlValue(skillId))
+            for key, button in pairs(buttons) do
+                local enabled = table.find(selected, key) ~= nil
+                button.BackgroundColor3 = enabled and Color3.fromRGB(35, 101, 100) or Color3.fromRGB(48, 55, 67)
+                button.TextColor3 = enabled and Color3.fromRGB(226, 255, 246) or Color3.fromRGB(181, 190, 204)
+            end
+        end
+
+        for index, skillKey in ipairs(keys) do
+            local button = OptionButton(row, "Skill_" .. skillKey, skillKey,
+                UDim2.fromOffset(170 + (index - 1) * 50, 7),
+                UDim2.fromOffset(44, 26), Color3.fromRGB(48, 55, 67), 35)
+            buttons[skillKey] = button
+            button.Activated:Connect(function()
+                local selected = ReadMulti(ControlValue(skillId))
+                local existing = table.find(selected, skillKey)
+                if existing then
+                    table.remove(selected, existing)
+                else
+                    table.insert(selected, skillKey)
+                end
+                table.sort(selected)
+                InvokeControl(skillId, selected)
+                RefreshKeys()
+            end)
+        end
+        RefreshKeys()
+
+        AddToggle(title .. " · V4 only", prefix .. "V4Only")
+        for _, skillKey in ipairs(keys) do
+            local holdId = prefix .. "Hold" .. skillKey
+            if UI[holdId] then
+                AddStepper(title .. " · " .. skillKey .. " hold", holdId, "s")
+            end
+        end
+    end
+
+    local function RenderCategory(category)
+        ActiveCategory = category
+        ClearOptionRows()
+
+        for name, button in pairs(CategoryButtons) do
+            local selected = name == ActiveCategory
+            button.BackgroundColor3 = selected and Color3.fromRGB(49, 68, 91) or Color3.fromRGB(35, 42, 54)
+            button.TextColor3 = selected and Color3.fromRGB(224, 244, 255) or Color3.fromRGB(174, 188, 206)
+        end
+
+        if category == "Discord" then
+            AddSection("G1M3 community")
+            AddAction("Discord invite", "COPY INVITE", "Discord", 1)
+
+        elseif category == "Bounty" then
+            AddSection("Bounty hunting")
+            AddToggle("Auto Bounty", "AutoBounty")
+            AddStepper("Lock Time", "LockTimeBounty", "s")
+            AddCycle("Hold Weapon", "HoldWeapon")
+            AddCycle("Select Team", "SelectTeam")
+
+        elseif category == "Skills" then
+            AddSkillSettings("Melee", "Melee", { "Z", "X", "C" })
+            AddSkillSettings("Sword", "Sword", { "Z", "X" })
+            AddSkillSettings("Fruit", "Fruit", { "Z", "X", "C", "V", "F" })
+            AddSkillSettings("Gun", "Gun", { "Z", "X" })
+
+        elseif category == "Attacks" then
+            AddSection("Attack options")
+            AddToggle("Fast Attack", "FastAttack")
+            AddToggle("Fruit M1", "FruitM1")
+            AddToggle("Dragonstorm", "Dragonstorm")
+            AddToggle("Void Fruit M1", "VoidFruitM1")
+            AddSection("Combat assist")
+            AddToggle("Auto Enable PvP", "AutoEnablePVP")
+            AddToggle("Auto Haki", "AutoHaki")
+            AddToggle("Auto Ken", "AutoKen")
+            AddToggle("Auto V3", "AutoV3")
+            AddToggle("Auto Soru", "AutoSoru")
+            AddToggle("Gravity F Teleport", "GravityTP")
+            AddToggle("Auto Flee", "AutoFlee")
+            AddStepper("Flee HP threshold", "AutoFleeHP", "%")
+
+        elseif category == "ESP" then
+            AddSection("Player ESP")
+            AddToggle("Enable ESP", "ESP")
+            AddToggle("Show Name", "ESP_ShowName")
+            AddToggle("Show Level", "ESP_ShowLevel")
+            AddToggle("Show Health", "ESP_ShowHealth")
+            AddToggle("Show Distance", "ESP_ShowDistance")
+            AddToggle("Show PvP Status", "ESP_ShowPVP")
+            AddStepper("Font Size", "ESP_FontSize", "")
+
+        elseif category == "Server" then
+            AddSection("Server filters")
+            AddCycle("Server Region", "ServerRegion")
+            AddCycle("Hop Player Range", "HopPlayerRange")
+            AddCycle("Hop Bounty Range", "HopBountyRange")
+            AddAction("Manual server hop", "HOP SERVER", "Server", 1)
+            local serverRow = AddRow("Current server ID")
+            Label(serverRow, game.JobId, UDim2.new(1, -245, 0, 0),
+                UDim2.fromOffset(225, 35), Enum.Font.Gotham, 9,
+                Color3.fromRGB(150, 177, 205), Enum.TextXAlignment.Right, 35)
+            AddStepper("Max Stay Per Server", "MaxStaySeconds", "s")
+
+        elseif category == "Settings" then
+            AddSection("Movement and performance")
+            AddToggle("Water Walk", "WaterWalk")
+            AddToggle("FPS Boost", "FPSBoost")
+            AddSection("Configuration")
+            AddToggle("Auto Save Config", "AutoSaveConfig")
+            AddToggle("Auto Load Config", "AutoLoadConfig")
+            AddAction("Save configuration", "SAVE", "Settings", 1)
+            AddAction("Export getgenv().Config", "COPY CONFIG", "Settings", 2)
+            AddAction("Load saved configuration", "LOAD", "Settings", 3)
+            AddAction("Delete saved configuration", "DELETE", "Settings", 4)
+        end
+    end
+
+    for category, button in pairs(CategoryButtons) do
+        button.Activated:Connect(function() RenderCategory(category) end)
+    end
+
+    local function ToggleBounty()
+        local widget = UI.AutoBounty
+        if widget then
+            InvokeControl("AutoBounty", widget.Value ~= true)
+        end
+    end
+
+    local function OpenOptions()
+        Panel.Visible = false
+        OptionsPanel.Visible = true
+        RenderCategory(ActiveCategory)
+    end
+
+    local function CloseOptions()
+        OptionsPanel.Visible = false
+        Panel.Visible = true
+    end
+
+    OptionsButton.Activated:Connect(OpenOptions)
+    MainOptionsButton.Activated:Connect(OpenOptions)
+    CloseOptionsButton.Activated:Connect(CloseOptions)
+    StatusPill.Activated:Connect(ToggleBounty)
+    MainStartButton.Activated:Connect(ToggleBounty)
+    StartOptionButton.Activated:Connect(function() InvokeControl("AutoBounty", true) end)
+    PauseOptionButton.Activated:Connect(function() InvokeControl("AutoBounty", false) end)
+    MainHopButton.Activated:Connect(function() InvokeAction("Server", 1) end)
+
+    local function MakeDraggable(handle, target)
+        local dragging = false
+        local dragInput, dragStart, startPosition
+        handle.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPosition = target.Position
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then dragging = false end
+                end)
+            end
+        end)
+        handle.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch then
+                dragInput = input
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if dragging and input == dragInput then
+                local delta = input.Position - dragStart
+                target.Position = UDim2.new(
+                    startPosition.X.Scale,
+                    startPosition.X.Offset + delta.X,
+                    startPosition.Y.Scale,
+                    startPosition.Y.Offset + delta.Y
+                )
+            end
+        end)
+    end
+    MakeDraggable(Top, Panel)
+
+    local LastPortraitTarget = nil
+    local function ReadPlayerBounty(player)
+        local stats = player and player:FindFirstChild("leaderstats")
+        local value = stats and (stats:FindFirstChild("Bounty/Honor") or stats:FindFirstChild("Bounty"))
+        return value and tonumber(value.Value) or nil
+    end
+
+    local function FormatClock(seconds)
+        seconds = math.max(math.floor(tonumber(seconds) or 0), 0)
+        local hours = math.floor(seconds / 3600)
+        local minutes = math.floor(seconds % 3600 / 60)
+        local secs = seconds % 60
+        return string.format("%02d:%02d:%02d", hours, minutes, secs)
+    end
+
+    local function UpdateDashboard()
+        local ownBounty = ReadPlayerBounty(LocalPlayer)
+        local earned = 0
+        local runTime = 0
+        if HUD then
+            if type(HUD.GetEarnedBounty) == "function" then
+                local ok, value = pcall(HUD.GetEarnedBounty)
+                if ok then earned = tonumber(value) or 0 end
+            end
+            if type(HUD.GetRunTime) == "function" then
+                local ok, value = pcall(HUD.GetRunTime)
+                if ok then runTime = tonumber(value) or 0 end
+            end
+        end
+        EarnedValue.Text = (earned >= 0 and "+" or "") .. FormatNumber(earned)
+        SessionTimeValue.Text = FormatClock(runTime)
+        TotalValue.Text = ownBounty and FormatNumber(ownBounty) or "—"
+        TeamValue.Text = Settings.SelectTeam or "—"
+
+        local target = CurrentTarget
+        if target and target.Parent then
+            local root = GetHRP(target)
+            local ownRoot = GetHRP(LocalPlayer)
+            local humanoid = GetHumanoid(target)
+            local level = GetLevel(target)
+            TargetName.Text = target.Name
+            TargetLevel.Text = "Lv. " .. tostring(level or "—")
+            if root and ownRoot then
+                TargetDistanceValue.Text = tostring(math.floor((root.Position - ownRoot.Position).Magnitude)) .. " studs"
+            else
+                TargetDistanceValue.Text = "—"
+            end
+            local bounty = ReadPlayerBounty(target)
+            TargetBountyValue.Text = bounty and FormatNumber(bounty) or "—"
+            if humanoid then
+                local percent = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+                TargetHealthValue.Text = tostring(math.floor(percent * 100)) .. "%"
+                HealthFill.Size = UDim2.fromScale(percent, 1)
+                TargetLockLabel.Visible = Settings.AutoBounty == true
+            else
+                TargetHealthValue.Text = "—"
+                HealthFill.Size = UDim2.fromScale(0, 1)
+                TargetLockLabel.Visible = false
+            end
+
+            if LastPortraitTarget ~= target then
+                LastPortraitTarget = target
+                TargetAvatar.Image = "rbxasset://textures/ui/GuiImagePlaceholder.png"
+                task.spawn(function()
+                    local ok, image = pcall(function()
+                        return Players:GetUserThumbnailAsync(
+                            target.UserId,
+                            Enum.ThumbnailType.HeadShot,
+                            Enum.ThumbnailSize.Size100x100
+                        )
+                    end)
+                    if ok and image and LastPortraitTarget == target and TargetAvatar.Parent then
+                        TargetAvatar.Image = image
+                    end
+                end)
+            end
+        else
+            LastPortraitTarget = nil
+            TargetName.Text = "Searching for a player…"
+            TargetLevel.Text = "Lv. —"
+            TargetDistanceValue.Text = "—"
+            TargetBountyValue.Text = "—"
+            TargetHealthValue.Text = "—"
+            HealthFill.Size = UDim2.fromScale(0, 1)
+            TargetLockLabel.Visible = false
+            TargetAvatar.Image = "rbxasset://textures/ui/GuiImagePlaceholder.png"
+        end
+
+        local enabled = Settings.AutoBounty == true
+        local statusText = enabled and (target and "CHASING" or "HUNTING") or "IDLE"
+        StatusPill.Text = "●  " .. statusText
+        if statusText == "CHASING" then
+            StatusPill.BackgroundColor3 = Color3.fromRGB(22, 53, 66)
+            StatusPill.TextColor3 = Color3.fromRGB(111, 226, 239)
+        elseif statusText == "HUNTING" then
+            StatusPill.BackgroundColor3 = Color3.fromRGB(48, 40, 82)
+            StatusPill.TextColor3 = Color3.fromRGB(199, 183, 255)
+        else
+            StatusPill.BackgroundColor3 = Color3.fromRGB(35, 31, 60)
+            StatusPill.TextColor3 = Color3.fromRGB(199, 183, 255)
+        end
+        MainStartButton.Text = enabled and "Ⅱ  PAUSE" or "▶  START"
+        MainStartButton.BackgroundColor3 = enabled and Color3.fromRGB(91, 61, 43) or Color3.fromRGB(48, 37, 83)
+        StartOptionButton.Text = enabled and "Ⅱ  PAUSE" or "▶  START"
+    end
+
+    RenderCategory(ActiveCategory)
+    TweenService:Create(
+        PanelScale,
+        TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+        { Scale = 1 }
+    ):Play()
+
+    task.spawn(function()
+        while Screen.Parent do
+            task.wait(0.35)
+            local ok, err = pcall(UpdateDashboard)
+            if not ok then
+                warn("[G1M3 Bounty UI] Dashboard refresh: " .. tostring(err))
+            end
+        end
+    end)
+end
+
+BuildNidalMenu()
+end
+
 
 if Settings.AutoLoadConfig then
     task.spawn(function()
