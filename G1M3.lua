@@ -5227,8 +5227,16 @@ local function BuildNidalMenu()
     CloseOptionsButton.Activated:Connect(CloseOptions)
     StatusPill.Activated:Connect(ToggleBounty)
     MainStartButton.Activated:Connect(ToggleBounty)
-    StartOptionButton.Activated:Connect(function() InvokeControl("AutoBounty", true) end)
-    PauseOptionButton.Activated:Connect(function() InvokeControl("AutoBounty", false) end)
+    StartOptionButton.Activated:Connect(function()
+        if ControlValue("AutoBounty") ~= true then
+            InvokeControl("AutoBounty", true)
+        end
+    end)
+    PauseOptionButton.Activated:Connect(function()
+        if ControlValue("AutoBounty") == true then
+            InvokeControl("AutoBounty", false)
+        end
+    end)
     MainHopButton.Activated:Connect(function() InvokeAction("Server", 1) end)
 
     local function MakeDraggable(handle, target)
