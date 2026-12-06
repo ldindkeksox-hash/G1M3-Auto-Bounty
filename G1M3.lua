@@ -202,10 +202,12 @@ local InjectedConfig = (function()
 end)()
 -- Nidal visual adapter: keep every original G1M3 control and callback,
 -- but do not create the original WindUI window.
-local UI = {}
-local ActionsByTab = {}
+local UI, ActionsByTab, Window, WindUI, Tabs
+do
 local AdapterTabOrder = { "Discord", "Bounty", "Skills", "Attacks", "ESP", "Server", "Settings" }
 local AdapterTabIndex = 0
+UI = {}
+ActionsByTab = {}
 
 local function NewVirtualWidget(config, kind, tabName)
     config = type(config) == "table" and config or {}
@@ -288,7 +290,7 @@ local function NewVirtualTab(name, index)
     return tab
 end
 
-local Window = {}
+Window = {}
 function Window:Tab(config)
     AdapterTabIndex = AdapterTabIndex + 1
     local tabName = config and config.Name or AdapterTabOrder[AdapterTabIndex] or ("Tab" .. tostring(AdapterTabIndex))
@@ -296,13 +298,13 @@ function Window:Tab(config)
 end
 function Window:SelectTab() end
 
-local WindUI = {}
+WindUI = {}
 function WindUI:CreateWindow()
     return Window
 end
 function WindUI:Notify() end
 
-local Tabs = {
+Tabs = {
     Discord = Window:Tab({ Name = "Discord", Title = "Discord" }),
     Bounty = Window:Tab({ Name = "Bounty", Title = T("自动赏金") }),
     Skills = Window:Tab({ Name = "Skills", Title = T("技能配置") }),
@@ -311,6 +313,7 @@ local Tabs = {
     Server = Window:Tab({ Name = "Server", Title = T("服务器") }),
     Settings = Window:Tab({ Name = "Settings", Title = T("设置") })
 }
+end
 
 local AutoSaveStatus = { Tabs = 0, Wrapped = 0, Buttons = 0, Failed = {} }
 
